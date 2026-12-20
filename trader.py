@@ -16,6 +16,16 @@ def _floor(x, p):
     return math.floor(x * m + 1e-9) / m
 
 
+def _pos_side(p):
+    ps = (p.get("positionSide") or "").upper()
+    if ps in ("LONG", "SHORT"):
+        return ps
+    try:
+        return "LONG" if float(p.get("positionAmt", 0)) > 0 else "SHORT"
+    except (TypeError, ValueError):
+        return ""
+
+
 def _oid(d):
     try:
         return (d.get("order", d) or {}).get("orderId")
@@ -129,6 +139,8 @@ class Trader:
             return
         if t - self.last_trade.get(sym, 0) < cfg.cooldown_bars * cfg.bar_ms:
             return
+        if not self.live and sum(1 for p in self.paper.values() if p["side"] == side) >= cfg.max_same_side:
+            return  # demasiadas posiciones del mismo lado = una sola apuesta repetida
         if plan:
             sl, tp1, tp2 = plan
             dist = abs(price - sl)
@@ -176,6 +188,8 @@ class Trader:
         try:
             opened = await bx.positions()
             if len(opened) >= cfg.max_open or any(p["symbol"] == bsym for p in opened):
+                return
+            if sum(1 for p in opened if _pos_side(p) == side) >= cfg.max_same_side:
                 return
             equity = await bx.equity()
             qty = _floor(self._size(equity, price, dist), ct["qty_prec"])

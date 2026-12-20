@@ -63,7 +63,7 @@ class Config:
     history_bars: int = 600
     data_source: str = "binance"
     binance_market: str = "futures"
-    min_quote_volume: float = 3_000_000
+    min_quote_volume: float = 20_000_000
     max_symbols: int = 0
     exclude: list = field(default_factory=list)
     log_level: str = "INFO"
@@ -100,6 +100,15 @@ class Config:
     sniper: dict = field(default_factory=dict)
     tp1_pct: float = 50.0
     heartbeat_min: int = 60
+    min_sl_pct: float = 0.40
+    slip_pct: float = 0.02
+    max_signals_bar: int = 4
+    max_side_bar: int = 3
+    batch_wait: float = 6.0
+    market_filter: str = "btc"
+    market_symbol: str = "BTCUSDT"
+    max_same_side: int = 2
+    track_max_bars: int = 60
 
     @property
     def bar_ms(self):
@@ -116,7 +125,7 @@ def load() -> Config:
     c.history_bars = max(250, min(_i("HISTORY_BARS", 600), 1400))
     c.data_source = _s("DATA_SOURCE", "binance").lower()
     c.binance_market = _s("BINANCE_MARKET", "futures").lower()
-    c.min_quote_volume = _f("MIN_QUOTE_VOLUME", 3_000_000)
+    c.min_quote_volume = _f("MIN_QUOTE_VOLUME", 20_000_000)
     c.max_symbols = _i("MAX_SYMBOLS", 0)
     c.exclude = [x.upper() for x in _list("EXCLUDE_SYMBOLS", [])]
     c.log_level = _s("LOG_LEVEL", "INFO").upper()
@@ -153,6 +162,15 @@ def load() -> Config:
     c.strategy = _s("STRATEGY", "sniper").lower()
     c.tp1_pct = _f("TP1_PCT", 50)
     c.heartbeat_min = _i("HEARTBEAT_MIN", 60)
+    c.min_sl_pct = _f("MIN_SL_PCT", 0.40)
+    c.slip_pct = _f("SLIPPAGE_PCT", 0.02)
+    c.max_signals_bar = _i("MAX_SIGNALS_PER_BAR", 4)
+    c.max_side_bar = _i("MAX_SIDE_PER_BAR", 3)
+    c.batch_wait = _f("BATCH_WAIT_S", 6)
+    c.market_filter = _s("MARKET_FILTER", "btc").lower()
+    c.market_symbol = _s("MARKET_SYMBOL", "BTCUSDT").upper()
+    c.max_same_side = _i("MAX_SAME_SIDE_OPEN", 2)
+    c.track_max_bars = _i("TRACK_MAX_BARS", 60)
     sn = {}
     for key, env, conv in (("htf", "SNIPER_HTF", str), ("min_score", "SNIPER_MIN_SCORE", float),
                            ("min_adx", "SNIPER_MIN_ADX", float), ("trigger_window", "SNIPER_TRIGGER_WINDOW", int),

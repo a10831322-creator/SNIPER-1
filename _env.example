@@ -1,8 +1,8 @@
 # ===== DATOS =====
 # ALL = escanea TODAS las monedas USDT (filtradas por volumen). O una lista: BTCUSDT,ETHUSDT
 SYMBOLS=ALL
-# Volumen minimo 24h en USDT para incluir una moneda (0 = todas)
-MIN_QUOTE_VOLUME=3000000
+# Volumen minimo 24h en USDT para incluir una moneda (0 = todas). 20M evita monedas ilíquidas (deslizamiento > stop)
+MIN_QUOTE_VOLUME=20000000
 # Maximo de monedas (0 = sin limite). Ordenadas por volumen
 MAX_SYMBOLS=0
 # Monedas a excluir, separadas por coma
@@ -34,6 +34,24 @@ SNIPER_MIN_ADX=18
 # SNIPER_TP2R=3.0
 # Porcentaje de la posicion que se cierra en TP1 (el resto va a TP2 con SL en break-even)
 TP1_PCT=50
+# ===== FILTROS DE CALIDAD (Sniper) =====
+# No envia señales cuyo SL sea menor que este % del precio (las comisiones se comerian el beneficio)
+MIN_SL_PCT=0.40
+# Deslizamiento estimado por lado (%), se suma a FEE_PCT para calcular el R neto en /stats
+SLIPPAGE_PCT=0.02
+# Maximo de señales enviadas por vela de 3m (las de mayor puntuacion) y maximo por lado
+MAX_SIGNALS_PER_BAR=4
+MAX_SIDE_PER_BAR=3
+# Segundos que espera para juntar las señales de una misma vela antes de elegir las mejores
+BATCH_WAIT_S=6
+# btc = no abre LONG si BTC esta BAJISTA ni SHORT si esta ALCISTA (sesgo 15m). off = sin filtro
+MARKET_FILTER=btc
+MARKET_SYMBOL=BTCUSDT
+# Maximo de posiciones abiertas del mismo lado (evita repetir la misma apuesta en 10 monedas)
+MAX_SAME_SIDE_OPEN=2
+# Velas maximas que se sigue una señal antes de darla por caducada en /stats (60 x 3m = 3 h)
+TRACK_MAX_BARS=60
+
 # Mensaje de "bot vivo" cada N minutos con motivos de bloqueo (0 = desactivado)
 HEARTBEAT_MIN=60
 
