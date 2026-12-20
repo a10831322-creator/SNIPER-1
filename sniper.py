@@ -119,7 +119,9 @@ def evaluate(a, cfg, mem):
 
     # ---- sesgo HTF ----
     htf_ms = TF_MS.get(P["htf"], 900_000)
-    htf = _htf_bias(t, c, htf_ms) if htf_ms > bar_ms else None
+    if htf_ms <= bar_ms:  # el sesgo debe venir de una temporalidad mayor: usa 5x la del gráfico
+        htf_ms = bar_ms * 5
+    htf = _htf_bias(t, c, htf_ms)
     htf_bull, htf_bear = htf == "ALCISTA", htf == "BAJISTA"
 
     # ---- niveles (pivotes) con repetición de estado: barridos, reacciones, rupturas ----

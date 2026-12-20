@@ -10,7 +10,7 @@ import numpy as np
 log = logging.getLogger("feeds")
 
 BN_REST = {"futures": "https://fapi.binance.com", "spot": "https://api.binance.com"}
-BN_WS = {"futures": "wss://fstream.binance.com/stream?streams=",
+BN_WS = {"futures": "wss://fstream.binance.com/market/stream?streams=",  # /market obligatorio desde 2026-04-23
          "spot": "wss://stream.binance.com:9443/stream?streams="}
 BX = "https://open-api.bingx.com"
 STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "EURI", "AEUR", "USDE", "USD1", "XUSD", "UST"}
@@ -18,6 +18,10 @@ STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "EURI", "AEUR"
 
 class Blocked(Exception):
     """Binance bloquea la región (HTTP 451/403)."""
+
+
+class Muted(Exception):
+    """El WebSocket conecta pero no entrega ningún dato."""
 
 
 def est_tbv(o, h, l, c, v):
@@ -41,6 +45,10 @@ class Feed:
         self.contracts = {}
         self.sem = asyncio.Semaphore(8)
         self._bx_lock = asyncio.Lock()
+        self.mode = "ws"        # ws | rest (sondeo)
+        self.ws_failed = False
+        self.msgs = 0           # mensajes recibidos por WebSocket
+        self.mute_s = 45.0      # segundos sin datos = WebSocket mudo
 
     # ---------------- HTTP ----------------
     async def _get(self, url, params=None, tries=4):
@@ -206,23 +214,46 @@ class Feed:
     # ---------------- Streaming ----------------
     async def _ws_chunk(self, syms, on_candle):
         url = BN_WS[self.cfg.binance_market] + "/".join(f"{s.lower()}@kline_{self.tf}" for s in syms)
-        backoff = 1
+        backoff, mute = 1, 0
         while True:
+            last = [time.time()]
             try:
-                async with self.s.ws_connect(url, heartbeat=20, receive_timeout=90, max_msg_size=0) as ws:
+                async with self.s.ws_connect(url, heartbeat=20, max_msg_size=0) as ws:
                     log.info("WebSocket Binance conectado (%d símbolos)", len(syms))
                     backoff = 1
-                    async for msg in ws:
-                        if msg.type == aiohttp.WSMsgType.TEXT:
-                            if '"x":true' not in msg.data:  # ahorra CPU: solo velas cerradas
-                                continue
-                            k = json.loads(msg.data).get("data", {}).get("k")
-                            if k and k.get("x"):
-                                o_, h_, l_, c_, v_ = (float(k[x]) for x in ("o", "h", "l", "c", "v"))
-                                tb = float(k["V"]) if k.get("V") is not None else est_tbv(o_, h_, l_, c_, v_)
-                                await on_candle(k["s"], np.array([k["t"], o_, h_, l_, c_, v_, tb], float))
-                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                            break
+
+                    async def watchdog():
+                        # un socket 'vivo' pero sin datos (ruta antigua) responde a los pings: hay que vigilarlo
+                        while True:
+                            await asyncio.sleep(min(10.0, self.mute_s / 3))
+                            if time.time() - last[0] > self.mute_s:
+                                await ws.close()
+                                return
+
+                    wd = asyncio.create_task(watchdog())
+                    try:
+                        async for msg in ws:
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                last[0] = time.time()
+                                self.msgs += 1
+                                if '"x":true' not in msg.data:  # ahorra CPU: solo velas cerradas
+                                    continue
+                                k = json.loads(msg.data).get("data", {}).get("k")
+                                if k and k.get("x"):
+                                    o_, h_, l_, c_, v_ = (float(k[x]) for x in ("o", "h", "l", "c", "v"))
+                                    tb = float(k["V"]) if k.get("V") is not None else est_tbv(o_, h_, l_, c_, v_)
+                                    await on_candle(k["s"], np.array([k["t"], o_, h_, l_, c_, v_, tb], float))
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+                    finally:
+                        wd.cancel()
+                    if time.time() - last[0] > self.mute_s:
+                        mute += 1
+                        log.error("WebSocket MUDO: conectado pero sin datos desde hace %.0f s (intento %d)", self.mute_s, mute)
+                        if mute >= 2:
+                            raise Muted()
+                    else:
+                        mute = 0
             except aiohttp.WSServerHandshakeError as e:
                 if e.status in (451, 403):
                     raise Blocked(str(e))
@@ -234,7 +265,8 @@ class Feed:
 
     async def _poll_one(self, s, on_candle, get_last):
         try:
-            rows = await self.recent(s, 3)
+            async with self.sem:
+                rows = await self.recent(s, 3)
         except Exception as e:  # noqa
             log.debug("poll %s: %s", s, e)
             return
@@ -243,7 +275,8 @@ class Feed:
                 await on_candle(s, r)
 
     async def _poll(self, syms, on_candle, get_last):
-        log.info("Modo sondeo BingX activo (%d símbolos)", len(syms))
+        self.mode = "rest"
+        log.info("Modo sondeo REST (%s) activo (%d símbolos)", self.source, len(syms))
         while True:
             now = time.time() * 1000
             nxt = (now // self.iv + 1) * self.iv + 3000
@@ -252,18 +285,24 @@ class Feed:
 
     async def stream(self, syms, on_candle, get_last, on_switch):
         while True:
-            if self.source == "binance":
-                blocked = False
+            if self.source == "binance" and not self.ws_failed:
+                blocked = muted = False
                 try:
                     async with asyncio.TaskGroup() as tg:
                         for i in range(0, len(syms), 100):
                             tg.create_task(self._ws_chunk(syms[i:i + 100], on_candle))
                 except* Blocked:
                     blocked = True
+                except* Muted:
+                    muted = True
                 if blocked:
                     self.source = "bingx"
                     await self.load_contracts()
                     syms = [s for s in syms if to_bx(s) in self.contracts]
-                    await on_switch(len(syms))
+                    await on_switch(len(syms), "bingx")
+                elif muted:
+                    self.ws_failed = True
+                    log.error("El WebSocket de Binance no entrega datos. Paso a sondeo REST de Binance.")
+                    await on_switch(len(syms), "rest")
             else:
                 await self._poll(syms, on_candle, get_last)

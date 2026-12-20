@@ -6,6 +6,10 @@ reacciones), liquidez (barridos), divergencias RSI, cruces de medias/MACD/DMI y 
 
 > ⚠️ Software, no asesoramiento financiero. Sin backtest. Empieza en `TRADING_ENABLED=false`, luego `DRY_RUN=true`, luego demo VST y solo después dinero real con poco riesgo.
 
+## Por qué NO llegaban señales (causa real)
+Desde el **23-04-2026 Binance retiró las URLs antiguas del WebSocket de futuros** (`/stream`, `/ws`). Esas rutas aún aceptan la conexión (en los logs sale «WebSocket Binance conectado») pero **ya no envían ninguna vela**, así que el bot quedaba vivo y mudo. Ahora las velas se leen de `wss://fstream.binance.com/market/stream`. Además hay un **vigilante**: si un WebSocket conecta pero no entrega datos en 45 s, lo reinicia y, si persiste, pasa a sondeo REST de Binance y avisa por Telegram.
+Al arrancar, el bot también comprueba Telegram (`TELEGRAM OK` o el motivo exacto en los logs) y cada 5 min escribe una línea `ESTADO ...` en los logs de Railway.
+
 ## Estrategia SNIPER 3m (por defecto)
 `STRATEGY=sniper` porta a Python el indicador **V46 SNIPER 3m LITE**: sesgo 15m (EMA20/50), EMA 9/20, disparadores (rebote en EMA, barrido, reacción en soporte/resistencia, ruptura con volumen, micro-barrido, VWAP, divergencia RSI en las últimas 3 velas), puntuación ≥ 70, ADX ≥ 18, volumen relativo y presión compradora real (taker-buy de Binance), anti-persecución, SL estructural (0,8–2,5 ATR), TP1 1,5R (cierra 50% y SL a break-even) y TP2 3R.
 Cada señal llega a Telegram con entrada/SL/TP1/TP2. Comandos extra: `/why [MONEDA]` (qué filtro bloquea), `/test`. Cada `HEARTBEAT_MIN` minutos manda un "bot vivo" con los motivos que más bloquean señales.

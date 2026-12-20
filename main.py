@@ -78,6 +78,8 @@ async def main():
             arr = store[sym]
             stats["bars"] += 1
             stats["last"] = time.time()
+            if stats["bars"] == 1:
+                log.info("Primera vela cerrada recibida (%s). El flujo de datos funciona.", sym)
             await trader.on_bar(sym, arr[-1])
             if cfg.strategy == "sniper":
                 r = sniper.evaluate(arr, cfg, mem[sym])
@@ -87,6 +89,8 @@ async def main():
                 if r["side"]:
                     stats["signals"] += 1
                     last_sig[sym] = time.time()
+                    log.info("SEÑAL %s %s entrada %.6g SL %.6g TP1 %.6g puntuación %.0f (%s)", r["side"], sym,
+                             r["entry"], r["sl"], r["tp1"], r["score"], r["trigger"])
                     notify.send(sniper.format_signal(sym, cfg.timeframe, r))
                     await trader.on_signal(sym, r["side"], r["entry"], r["atr"], r["t"], r,
                                            plan=(r["sl"], r["tp1"], r["tp2"]))
@@ -129,21 +133,33 @@ async def main():
             return ", ".join(f"{k} ×{v}" for k, v in sorted(blocks.items(), key=lambda kv: -kv[1])[:6])
 
         async def heartbeat():
-            if cfg.heartbeat_min <= 0:
-                return
-            prev = 0
+            prev, since_tg = 0, 0.0
             while True:
-                await asyncio.sleep(cfg.heartbeat_min * 60)
-                idle = (time.time() - stats["last"]) / 60 if stats["last"] else None
-                warn = f"\n⚠️ Sin velas nuevas hace {idle:.0f} min: revisa WebSocket/región." if idle and idle > 3 * cfg.bar_ms / 60000 else ""
-                notify.send(f"💓 Bot vivo · {cfg.timeframe} · {len(syms)} monedas\n"
-                            f"Velas procesadas +{stats['bars'] - prev} · señales totales {stats['signals']} · errores {stats['errors']}\n"
-                            f"Lo que más bloquea: {blocks_text()}{warn}")
+                await asyncio.sleep(300)
+                since_tg += 5
+                idle = (time.time() - stats["last"]) / 60 if stats["last"] else (time.time() - stats["start"]) / 60
+                mute = idle > 3 * cfg.bar_ms / 60000
+                log.info("ESTADO datos=%s msgs=%d velas=%d (+%d) señales=%d errores=%d sin_velas=%.1f min bloqueos: %s",
+                         feed.mode, feed.msgs, stats["bars"], stats["bars"] - prev, stats["signals"], stats["errors"],
+                         idle, blocks_text())
+                if mute:
+                    log.error("NO LLEGAN VELAS desde hace %.0f min. Revisa región de Railway / endpoint de Binance.", idle)
+                if cfg.heartbeat_min > 0 and since_tg >= cfg.heartbeat_min:
+                    since_tg = 0
+                    warn = f"\n⚠️ Sin velas nuevas hace {idle:.0f} min: revisa los logs de Railway." if mute else ""
+                    notify.send(f"💓 Bot vivo · {cfg.timeframe} · {len(syms)} monedas · datos {feed.mode}\n"
+                                f"Velas procesadas +{stats['bars'] - prev} · señales totales {stats['signals']} · "
+                                f"errores {stats['errors']}\n"
+                                f"Lo que más bloquea: {blocks_text()}{warn}")
                 prev = stats["bars"]
 
-        async def on_switch(n):
-            notify.send(f"⚠️ Binance bloquea la región de este servidor. Uso BingX por sondeo ({n} monedas). "
-                        "Para WebSocket, cambia la región de Railway a Europa o Singapur.")
+        async def on_switch(n, kind="bingx"):
+            if kind == "rest":
+                notify.send("⚠️ El WebSocket de Binance no entrega velas. Uso sondeo REST de Binance "
+                            f"({n} monedas): las señales llegan unos segundos después del cierre de vela.")
+            else:
+                notify.send(f"⚠️ Binance bloquea la región de este servidor. Uso BingX por sondeo ({n} monedas). "
+                            "Para WebSocket, cambia la región de Railway a Europa o Singapur.")
 
         async def on_command(chat, text):
             cmd = text.split()[0].split("@")[0].lower()
@@ -154,7 +170,8 @@ async def main():
                         + "\nComandos: /status /positions /top /why [MONEDA] /test /pause /resume")
             if cmd == "/status":
                 up = (time.time() - stats["start"]) / 3600
-                return (f"Monedas: {len(syms)} · TF {cfg.timeframe} · Fuente {feed.source}\n"
+                return (f"Monedas: {len(syms)} · TF {cfg.timeframe} · Fuente {feed.source} · datos {feed.mode} "
+                        f"({feed.msgs} msgs WS)\n"
                         f"Velas procesadas: {stats['bars']} · activo {up:.1f} h\n"
                         f"Trading: {'ON' if cfg.trading_enabled else 'OFF'} · "
                         f"{'REAL' if trader.live else 'PAPER/DRY'} · {'PAUSADO' if trader.paused else 'activo'}\n"
@@ -195,6 +212,7 @@ async def main():
                 return f"🟢 Mayor confluencia:\n{bull}\n\n🔴 Menor confluencia:\n{bear}"
             return None
 
+        await notify.check()
         if cfg.startup_message:
             notify.send(f"✅ V46 Bot iniciado\nMonedas: {len(syms)} ({feed.source}"
                         f"{' ' + cfg.binance_market if feed.source == 'binance' else ''}) · TF {cfg.timeframe}\n"
